@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Phase State Morph</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { background: #0f172a; font-family: system-ui, -apple-system, sans-serif; }
+  #root { min-height: 100vh; }
+</style>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.9/babel.min.js"></script>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useRef, useEffect, useCallback } = React;
+
+const PHASES = [
+  { name: "Solid", label: "Small Talk", range: [0, 0.25], color: "#60a5fa", bgFrom: "#1e3a5f", bgTo: "#1e293b", description: "Social performance. Scripts. 'How was your day?' 'Fine.' Ordered, safe, predictable. Low entropy. The structure is rigid." },
+  { name: "Melting", label: "Opening Up", range: [0.25, 0.35], color: "#818cf8", bgFrom: "#1e293b", bgTo: "#1a2744", description: "Supercooling zone \u2014 the metastable state. You look stable, but one authentic question could trigger a phase transition. Energy is building beneath the surface." },
+  { name: "Liquid", label: "Genuine Exchange", range: [0.35, 0.65], color: "#34d399", bgFrom: "#1a2744", bgTo: "#1a2f2a", description: "The conversation flows where it needs to go. Complexity rises. You can adapt without collapsing. Goldilocks zone. This is where real intimacy lives." },
+  { name: "Heating", label: "Rising Tension", range: [0.65, 0.78], color: "#fbbf24", bgFrom: "#1a2f2a", bgTo: "#2d1f0f", description: "Critical slowing down signals appearing. Variance in responses is spiking. Recovery time stretching. The system is approaching a bifurcation point." },
+  { name: "Gas", label: "Emotional Flooding", range: [0.78, 1], color: "#ef4444", bgFrom: "#2d1f0f", bgTo: "#2d1111", description: "Diffuse Physiological Arousal. Heart rate 100+ BPM. Cortisol flooding. Prefrontal cortex offline. No structure, no order \u2014 just raw reaction." },
+];
+
+function getPhase(t) { for (const p of PHASES) { if (t >= p.range[0] && t <= p.range[1]) return p; } return PHASES[PHASES.length - 1]; }
+function lerp(a, b, t) { return a + (b - a) * t; }
+
+function computeBondList(particles, maxDist) {
+  const bonds = [];
+  for (let i = 0; i < particles.length; i++) {
+    for (let j = i + 1; j < particles.length; j++) {
+      const dist = Math.hypot(particles[j].x - particles[i].x, particles[j].y - particles[i].y);
+      if (dist < maxDist) bonds.push([i, j, dist]);
+    }
+  }
+  return bonds;
+}
+
+function generateParticles(t, width, height, frameCount) {
+  const particles = [];
+  const count = 40;
+  const cx = width / 2, cy = height / 2;
+
+  for (let i = 0; i < count; i++) {
+    const seed = i * 137.508;
+    const angle = (seed + frameCount * lerp(0.002, 0.04, t)) % (Math.PI * 2);
+    let px, py, size, sizeVar = 0, opacityVar = 0;
+
+    if (t < 0.3) {
+      const gridX = (i % 7) - 3, gridY = Math.floor(i / 7) - 3;
+      const spacing = lerp(22, 28, t / 0.3), jitter = lerp(0, 8, t / 0.3);
+      px = cx + gridX * spacing + Math.sin(seed + frameCount * 0.01) * jitter;
+      py = cy + gridY * spacing + Math.cos(seed + frameCount * 0.01) * jitter;
+      size = lerp(5, 6, t / 0.3);
+    } else if (t < 0.65) {
+      const lt = (t - 0.3) / 0.35;
+      const orbitR = lerp(30, 80, lt) + Math.sin(seed * 0.3 + frameCount * 0.015) * 20;
+      px = cx + Math.cos(angle + i * 0.9) * orbitR;
+      py = cy + Math.sin(angle + i * 0.7) * orbitR * 0.8;
+      size = lerp(5, 7, lt);
+    } else {
+      const gt = (t - 0.65) / 0.35;
+      const spread = lerp(80, 180, gt), chaos = lerp(0.015, 0.06, gt);
+      px = cx + Math.cos(angle * 3 + seed) * spread + Math.sin(frameCount * chaos + seed) * spread * 0.5;
+      py = cy + Math.sin(angle * 2.7 + seed) * spread + Math.cos(frameCount * chaos * 1.3 + seed) * spread * 0.4;
+      size = lerp(6, 4, gt);
+      sizeVar = Math.sin(frameCount * 0.15 + seed) * 0.8;
+      opacityVar = Math.sin(frameCount * 0.12 + seed * 0.5) * 0.15;
+    }
+
+    px = Math.max(10, Math.min(width - 10, px));
+    py = Math.max(10, Math.min(height - 10, py));
+    const phase = getPhase(t);
+
+    particles.push({ key: i, x: px, y: py, r: size + sizeVar, color: phase.color, opacity: Math.max(0.25, lerp(0.8, 0.4, t) + opacityVar), blur: t > 0.7 });
+  }
+  return particles;
+}
+
+function PhaseStateMorph() {
+  const [t, setT] = useState(0);
+  const [playing, setPlaying] = useState(false);
+  const [frameCount, setFrameCount] = useState(0);
+  const canvasWidth = 400, canvasHeight = 320;
+  const phase = getPhase(t);
+
+  useEffect(() => {
+    if (!playing) return;
+    let raf;
+    const tick = () => {
+      setFrameCount((f) => f + 1);
+      setT((prev) => { const next = prev + 0.0015; if (next >= 1) { setPlaying(false); return 1; } return next; });
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [playing]);
+
+  const particles = generateParticles(t, canvasWidth, canvasHeight, frameCount);
+  const bonds = t < 0.3 ? computeBondList(particles, 35) : [];
+  const temperature = lerp(20, 140, t);
+  const energyBase = t * 100;
+  const energyWithLatent = energyBase + (t >= 0.25 && t <= 0.35 ? 30 * Math.sin((t - 0.25) / 0.1 * Math.PI) : 0) + (t >= 0.65 && t <= 0.78 ? 40 * Math.sin((t - 0.65) / 0.13 * Math.PI) : 0);
+  const nucleationIntensity = t >= 0.33 && t <= 0.37 ? Math.sin((t - 0.33) / 0.04 * Math.PI) * 0.8 : 0;
+
+  const events = [
+    { pos: 28, label: "\u{1F9CA} Supercooling", t: 0.28 },
+    { pos: 35, label: "\u{1F48E} Nucleation", t: 0.35 },
+    { pos: 50, label: "\u{1F4A7} Intimacy Zone", t: 0.50 },
+    { pos: 68, label: "\u26A0\uFE0F Critical Slowing Down", t: 0.68 },
+    { pos: 80, label: "\u{1F525} Flooding / DPA", t: 0.80 },
+  ];
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", alignItems: "center", fontFamily: "system-ui, -apple-system, sans-serif", background: "#0f172a", minHeight: "100vh", padding: "24px 16px", color: "#e2e8f0" }}>
+      <h1 style={{ fontSize: "22px", fontWeight: 700, margin: "0 0 4px", letterSpacing: "-0.5px" }}>Phase State Morph</h1>
+      <p style={{ fontSize: "13px", color: "#94a3b8", margin: "0 0 16px", textAlign: "center", maxWidth: 420 }}>Watch a relationship transition from small talk to flooding \u2014 drag the timeline or press play</p>
+      <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 16, padding: "8px 16px", borderRadius: 20, background: phase.color + "18", border: `1px solid ${phase.color}44`, transition: "all 0.5s" }}>
+        <div style={{ width: 10, height: 10, borderRadius: "50%", background: phase.color, boxShadow: `0 0 8px ${phase.color}` }} />
+        <span style={{ fontSize: 15, fontWeight: 700, color: phase.color }}>{phase.name}</span>
+        <span style={{ fontSize: 13, color: "#94a3b8" }}>\u2014 {phase.label}</span>
+      </div>
+      <div style={{ borderRadius: 16, overflow: "hidden", border: "1px solid #334155", background: `linear-gradient(135deg, ${phase.bgFrom}, ${phase.bgTo})`, transition: "background 1s", width: "100%", maxWidth: canvasWidth, position: "relative" }}>
+        <svg viewBox={`0 0 ${canvasWidth} ${canvasHeight}`} style={{ display: "block", width: "100%" }}>
+          <defs><filter id="glow"><feGaussianBlur stdDeviation="3" result="blur" /><feMerge><feMergeNode in="blur" /><feMergeNode in="SourceGraphic" /></feMerge></filter></defs>
+          {nucleationIntensity > 0 && <circle cx={canvasWidth / 2} cy={canvasHeight / 2} r={lerp(10, 60, nucleationIntensity)} fill="none" stroke="#818cf8" strokeWidth={2} opacity={nucleationIntensity * 0.6} />}
+          {bonds.map((bond, idx) => { const p1 = particles[bond[0]], p2 = particles[bond[1]]; return <line key={`b-${idx}`} x1={p1.x} y1={p1.y} x2={p2.x} y2={p2.y} stroke={phase.color} strokeWidth={lerp(1.5, 0, t / 0.35)} opacity={lerp(0.3, 0, t / 0.35)} />; })}
+          {particles.map((p) => <circle key={p.key} cx={p.x} cy={p.y} r={p.r} fill={p.color} opacity={p.opacity} filter={p.blur ? "url(#glow)" : undefined} />)}
+          <text x={canvasWidth / 2} y={30} fill={phase.color} fontSize="13" fontWeight="600" textAnchor="middle" opacity="0.4" fontFamily="system-ui">{phase.label}</text>
+          <g style={{ pointerEvents: "none" }}>
+            <rect x={12} y={canvasHeight - 58} width={110} height={48} fill="#0f172a" opacity="0.75" rx="6" />
+            <text x={20} y={canvasHeight - 38} fill={phase.color} fontSize="11" fontWeight="600" fontFamily="monospace">T = {temperature.toFixed(1)}K</text>
+            <text x={20} y={canvasHeight - 22} fill={phase.color} fontSize="11" fontWeight="600" fontFamily="monospace">E = {energyWithLatent.toFixed(1)}J</text>
+          </g>
+        </svg>
+      </div>
+      <div style={{ width: "100%", maxWidth: canvasWidth, marginTop: 20, position: "relative" }}>
+        <div style={{ position: "relative", height: 28 }}>
+          {events.map((e) => (
+            <div key={e.label} style={{ position: "absolute", left: `${e.pos}%`, bottom: "100%", transform: "translateX(-50%)", marginBottom: 6, padding: "3px 8px", borderRadius: 6, background: Math.abs(t - e.t) < 0.06 ? getPhase(e.t).color + "33" : "#1e293b", border: `1px solid ${Math.abs(t - e.t) < 0.06 ? getPhase(e.t).color : "#334155"}`, fontSize: 10, color: Math.abs(t - e.t) < 0.06 ? getPhase(e.t).color : "#64748b", whiteSpace: "nowrap", fontWeight: Math.abs(t - e.t) < 0.06 ? 600 : 400, transition: "all 0.3s", pointerEvents: "none" }}>{e.label}</div>
+          ))}
+        </div>
+        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+          <button onClick={() => { if (t >= 0.99) { setT(0); setFrameCount(0); } setPlaying(!playing); }} style={{ width: 36, height: 36, borderRadius: "50%", background: phase.color + "22", border: `1px solid ${phase.color}`, color: phase.color, fontSize: 14, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", transition: "all 0.2s" }}>{playing ? "\u23F8" : (t >= 0.99 ? "\u21BB" : "\u25B6")}</button>
+          <input type="range" min="0" max="1" step="0.005" value={t} onChange={(e) => { setT(parseFloat(e.target.value)); setPlaying(false); }} style={{ flex: 1, accentColor: phase.color }} />
+          <span style={{ fontSize: 11, color: "#64748b", fontFamily: "monospace", minWidth: 36, textAlign: "right" }}>{(t * 100).toFixed(0)}%</span>
+        </div>
+        <div style={{ display: "flex", marginTop: 8, borderRadius: 6, overflow: "hidden", height: 6 }}>
+          {PHASES.map((p) => <div key={p.name} style={{ flex: p.range[1] - p.range[0], background: p.color, opacity: phase.name === p.name ? 1 : 0.25, transition: "opacity 0.3s" }} />)}
+        </div>
+      </div>
+      <div style={{ marginTop: 16, padding: "16px 20px", borderRadius: 12, background: phase.color + "0a", border: `1px solid ${phase.color}22`, maxWidth: canvasWidth, width: "100%", transition: "all 0.5s" }}>
+        <p style={{ fontSize: 14, lineHeight: 1.6, color: "#cbd5e1", margin: 0 }}>{phase.description}</p>
+      </div>
+      <div style={{ marginTop: 12, padding: "10px 16px", borderRadius: 8, background: "#1e293b", maxWidth: canvasWidth, width: "100%" }}>
+        <p style={{ fontSize: 11, color: "#64748b", margin: 0, lineHeight: 1.5 }}><strong style={{ color: "#94a3b8" }}>Physics:</strong> Particles form crystal bonds in solid phase, flow freely in liquid, and disperse chaotically in gas. Notice: the transition between liquid and gas isn't gradual \u2014 it's a <em>phase transition</em>. The same applies to relationships.</p>
+      </div>
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(<PhaseStateMorph />);
+</script>
+</body>
+</html>

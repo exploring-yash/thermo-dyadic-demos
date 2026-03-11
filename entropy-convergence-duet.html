@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Entropy Convergence Duet</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { background: #0f172a; font-family: system-ui, -apple-system, sans-serif; }
+  #root { min-height: 100vh; }
+</style>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.9/babel.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/tone/14.8.49/Tone.min.js"></script>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useRef, useEffect, useCallback, useMemo } = React;
+
+function generateEntropyCurve(baseFreq, chaos, phase, time, points = 200) {
+  const data = [];
+  for (let i = 0; i < points; i++) {
+    const t = i / points;
+    const base = Math.sin(t * Math.PI * 2 * baseFreq + phase + time * 0.3);
+    const h1 = Math.sin(t * Math.PI * 2 * baseFreq * 2.17 + phase * 1.3 + time * 0.7) * 0.5;
+    const h2 = Math.sin(t * Math.PI * 2 * baseFreq * 3.41 + phase * 0.7 + time * 1.1) * 0.3;
+    const noise = (Math.sin(t * 137.508 + time * 2.3 + phase) * 0.5 + Math.sin(t * 89.12 + time * 3.1 + phase * 2) * 0.3) * chaos;
+    data.push(base + h1 + h2 + noise);
+  }
+  return data;
+}
+
+function interpolateCurves(curveA, curveB, convergence) {
+  return curveB.map((v, i) => {
+    const target = curveA[i] * 0.85 + Math.sin(i * 0.05) * 0.15;
+    return v * (1 - convergence) + target * convergence;
+  });
+}
+
+function dataToPath(data, width, height, yOffset, amplitude) {
+  const step = width / (data.length - 1);
+  return data.map((v, i) => `${i === 0 ? "M" : "L"} ${(i * step).toFixed(1)} ${(yOffset + v * amplitude).toFixed(1)}`).join(" ");
+}
+
+function lerpColor(colorA, colorB, t) {
+  const a = hexToRgb(colorA), b = hexToRgb(colorB);
+  return `rgb(${Math.round(a.r + (b.r - a.r) * t)},${Math.round(a.g + (b.g - a.g) * t)},${Math.round(a.b + (b.b - a.b) * t)})`;
+}
+
+function hexToRgb(hex) {
+  const r = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(hex);
+  return r ? { r: parseInt(r[1], 16), g: parseInt(r[2], 16), b: parseInt(r[3], 16) } : { r: 0, g: 0, b: 0 };
+}
+
+function computeCorrelation(a, b) {
+  const n = Math.min(a.length, b.length);
+  let sA = 0, sB = 0, sAB = 0, sA2 = 0, sB2 = 0;
+  for (let i = 0; i < n; i++) { sA += a[i]; sB += b[i]; sAB += a[i] * b[i]; sA2 += a[i] * a[i]; sB2 += b[i] * b[i]; }
+  const num = n * sAB - sA * sB;
+  const den = Math.sqrt((n * sA2 - sA * sA) * (n * sB2 - sB * sB));
+  return den === 0 ? 0 : num / den;
+}
+
+function useAudioEngine() {
+  const synthARef = useRef(null), synthBRef = useRef(null), startedRef = useRef(false), gainRef = useRef(null);
+  const start = useCallback(async () => {
+    if (startedRef.current) return;
+    await Tone.start();
+    gainRef.current = new Tone.Gain(0.12).toDestination();
+    synthARef.current = new Tone.Synth({ oscillator: { type: "sine" }, envelope: { attack: 0.5, decay: 0.3, sustain: 0.8, release: 1 } }).connect(gainRef.current);
+    synthBRef.current = new Tone.Synth({ oscillator: { type: "triangle" }, envelope: { attack: 0.5, decay: 0.3, sustain: 0.8, release: 1 } }).connect(gainRef.current);
+    startedRef.current = true;
+  }, []);
+  const update = useCallback((convergence) => {
+    if (!startedRef.current || !synthARef.current || !synthBRef.current) return;
+    const freqB = 233 + (330 - 233) * convergence;
+    try {
+      synthARef.current.frequency.rampTo(220, 0.3);
+      synthBRef.current.frequency.rampTo(freqB, 0.3);
+      if (synthARef.current.state !== "started") synthARef.current.triggerAttack(220);
+      if (synthBRef.current.state !== "started") synthBRef.current.triggerAttack(freqB);
+    } catch (e) {}
+  }, []);
+  const stop = useCallback(() => { try { synthARef.current?.triggerRelease(); synthBRef.current?.triggerRelease(); } catch (e) {} }, []);
+  const dispose = useCallback(() => { try { synthARef.current?.dispose(); synthBRef.current?.dispose(); gainRef.current?.dispose(); } catch (e) {} startedRef.current = false; }, []);
+  return { start, update, stop, dispose };
+}
+
+function ConnectionThreads({ curveA, curveB, width, yA, yB, amplitude, convergence, time }) {
+  if (convergence < 0.5) return null;
+  const threads = [], step = width / (curveA.length - 1), pulse = (Math.sin(time * 3) + 1) / 2;
+  for (let i = 0; i < curveA.length; i += 12) {
+    const ay = yA + curveA[i] * amplitude, by = yB + curveB[i] * amplitude;
+    const proximity = Math.max(0, 1 - Math.abs(ay - by) / (amplitude * 2));
+    if (proximity > 0.4) threads.push(<line key={`t-${i}`} x1={i * step} y1={ay} x2={i * step} y2={by} stroke="#a78bfa" strokeWidth="1" opacity={proximity * convergence * 0.3 * pulse} />);
+  }
+  return <>{threads}</>;
+}
+
+function Sparkles({ curveA, curveB, width, yA, yB, amplitude, convergence }) {
+  if (convergence < 0.3) return null;
+  const sparkles = [], step = width / (curveA.length - 1);
+  for (let i = 0; i < curveA.length; i += 8) {
+    const ay = yA + curveA[i] * amplitude, by = yB + curveB[i] * amplitude;
+    const proximity = 1 - Math.min(Math.abs(ay - by) / (amplitude * 2), 1);
+    if (proximity > 0.6 && convergence > 0.4) {
+      const x = i * step, y = (ay + by) / 2, size = proximity * convergence * 3, opacity = proximity * convergence * 0.6;
+      sparkles.push(<circle key={i} cx={x} cy={y} r={size} fill="#a78bfa" opacity={opacity}><animate attributeName="opacity" values={`${opacity};${opacity * 0.3};${opacity}`} dur="1.5s" repeatCount="indefinite" begin={`${(i * 0.02) % 1}s`} /></circle>);
+    }
+  }
+  return <>{sparkles}</>;
+}
+
+function EntropyConvergenceDuet() {
+  const [depth, setDepth] = useState(0);
+  const [listening, setListening] = useState(0.5);
+  const [repair, setRepair] = useState(0.3);
+  const [audioOn, setAudioOn] = useState(false);
+  const audio = useAudioEngine();
+  const timeRef = useRef(0);
+  const [renderTrigger, setRenderTrigger] = useState(0);
+
+  const convergence = Math.min(1, (depth * 0.5 + listening * 0.3 + repair * 0.2));
+  const chaos = Math.max(0.05, 1 - convergence);
+
+  const curveA = useMemo(() => generateEntropyCurve(2.5, chaos * 0.4, 0, timeRef.current), [chaos, renderTrigger]);
+  const rawB = useMemo(() => generateEntropyCurve(3.1, chaos, Math.PI * 0.7, timeRef.current), [chaos, renderTrigger]);
+  const curveB = useMemo(() => interpolateCurves(curveA, rawB, convergence), [curveA, rawB, convergence]);
+  const correlation = useMemo(() => computeCorrelation(curveA, curveB), [curveA, curveB]);
+
+  useEffect(() => {
+    let raf, lastRender = 0;
+    const tick = () => { timeRef.current += 0.02; const now = Date.now(); if (now - lastRender >= 50) { setRenderTrigger((t) => t + 1); lastRender = now; } raf = requestAnimationFrame(tick); };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, []);
+
+  useEffect(() => { if (audioOn) audio.update(convergence); }, [convergence, audioOn, audio]);
+  useEffect(() => () => audio.dispose(), [audio]);
+
+  const toggleAudio = async () => {
+    if (!audioOn) { await audio.start(); audio.update(convergence); setAudioOn(true); } else { audio.stop(); setAudioOn(false); }
+  };
+
+  const applyPreset = (p) => { setDepth(p.depth); setListening(p.listening); setRepair(p.repair); };
+  const presets = [
+    { name: "Awkward First Date", depth: 0.1, listening: 0.2, repair: 0.05 },
+    { name: "Deep Conversation", depth: 0.85, listening: 0.9, repair: 0.6 },
+    { name: "After a Fight", depth: 0.75, listening: 0.3, repair: 0.7 },
+    { name: "Old Friends", depth: 0.6, listening: 0.75, repair: 0.5 },
+  ];
+
+  const W = 560, H = 340, yA = H * 0.32, yB = H * 0.68, amp = 45;
+  const colorA = lerpColor("#ef4444", "#8b5cf6", convergence);
+  const colorB = lerpColor("#f59e0b", "#8b5cf6", convergence);
+  const bgColor = lerpColor("#1e293b", "#1a1a2e", convergence);
+  const pathA = dataToPath(curveA, W, H, yA, amp), pathB = dataToPath(curveB, W, H, yB, amp);
+
+  const stateLabel = convergence < 0.25 ? { text: "Divergent", desc: "Two separate rhythms. No entropic coupling.", color: "#ef4444" }
+    : convergence < 0.5 ? { text: "Approaching", desc: "Patterns beginning to echo each other.", color: "#f59e0b" }
+    : convergence < 0.75 ? { text: "Coupling", desc: "Entropy converging. The duet is emerging.", color: "#a78bfa" }
+    : { text: "Synchronized", desc: "Deep entropic coupling. Two systems breathing as one.", color: "#22c55e" };
+
+  const explanationText = convergence < 0.25 ? "Separate narratives. Entropy high in both streams \u2014 conversation is diverging."
+    : convergence < 0.5 ? "Patterns starting to align. Deeper listening is opening shared narrative space."
+    : convergence < 0.75 ? "Strong coupling emerging. Linguistic entropy converging between speakers \u2014 the duet takes shape."
+    : "Complete synchronization. Both voices breathing as one \u2014 this is the harmonic convergence Xu & Reitter (2016) identified.";
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", alignItems: "center", fontFamily: "system-ui, -apple-system, sans-serif", background: "#0f172a", minHeight: "100vh", padding: "24px 16px", color: "#e2e8f0" }}>
+      <h1 style={{ fontSize: "22px", fontWeight: 700, margin: "0 0 4px", letterSpacing: "-0.5px" }}>Entropy Convergence Duet</h1>
+      <p style={{ fontSize: "13px", color: "#94a3b8", margin: "0 0 16px", textAlign: "center", maxWidth: 440 }}>Watch two people's narrative entropy synchronize as conversation deepens</p>
+
+      <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 14, padding: "6px 14px", borderRadius: 20, background: stateLabel.color + "15", border: `1px solid ${stateLabel.color}33`, transition: "all 0.6s" }}>
+        <div style={{ width: 8, height: 8, borderRadius: "50%", background: stateLabel.color, boxShadow: `0 0 8px ${stateLabel.color}` }} />
+        <span style={{ fontSize: 14, fontWeight: 700, color: stateLabel.color }}>{stateLabel.text}</span>
+        <span style={{ fontSize: 12, color: "#94a3b8" }}>\u2014 {stateLabel.desc}</span>
+      </div>
+
+      <div style={{ display: "flex", gap: 8, marginBottom: 16, flexWrap: "wrap", justifyContent: "center", maxWidth: W }}>
+        {presets.map((p) => <button key={p.name} onClick={() => applyPreset(p)} style={{ padding: "6px 12px", borderRadius: 20, fontSize: 11, fontWeight: 600, background: "#334155", border: "1px solid #475569", color: "#cbd5e1", cursor: "pointer", transition: "all 0.2s" }} onMouseEnter={(e) => e.target.style.background = "#475569"} onMouseLeave={(e) => e.target.style.background = "#334155"}>{p.name}</button>)}
+      </div>
+
+      <div style={{ borderRadius: 16, overflow: "hidden", border: "1px solid #334155", background: bgColor, transition: "background 1s", width: "100%", maxWidth: W }}>
+        <svg viewBox={`0 0 ${W} ${H}`} style={{ display: "block", width: "100%" }}>
+          <defs>
+            <linearGradient id="glowA" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor={colorA} stopOpacity="0.3" /><stop offset="100%" stopColor={colorA} stopOpacity="0" /></linearGradient>
+            <linearGradient id="glowB" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor={colorB} stopOpacity="0" /><stop offset="100%" stopColor={colorB} stopOpacity="0.3" /></linearGradient>
+            <filter id="lineGlow"><feGaussianBlur stdDeviation="2" result="blur" /><feMerge><feMergeNode in="blur" /><feMergeNode in="SourceGraphic" /></feMerge></filter>
+          </defs>
+          <text x="16" y={yA - amp - 10} fill={colorA} fontSize="11" fontWeight="600" opacity="0.7" fontFamily="system-ui">Person A \u2014 Entropy Stream</text>
+          <text x="16" y={yB + amp + 20} fill={colorB} fontSize="11" fontWeight="600" opacity="0.7" fontFamily="system-ui">Person B \u2014 Entropy Stream</text>
+          <line x1="0" y1={H / 2} x2={W} y2={H / 2} stroke="#334155" strokeWidth="1" strokeDasharray="4,6" opacity={convergence > 0.3 ? 0.4 : 0.15} />
+          <path d={pathA + ` L ${W} ${yA} L 0 ${yA} Z`} fill="url(#glowA)" opacity={0.4} />
+          <path d={pathB + ` L ${W} ${yB} L 0 ${yB} Z`} fill="url(#glowB)" opacity={0.4} />
+          <ConnectionThreads curveA={curveA} curveB={curveB} width={W} yA={yA} yB={yB} amplitude={amp} convergence={convergence} time={timeRef.current} />
+          <Sparkles curveA={curveA} curveB={curveB} width={W} yA={yA} yB={yB} amplitude={amp} convergence={convergence} />
+          <path d={pathA} fill="none" stroke={colorA} strokeWidth="2.5" strokeLinecap="round" filter="url(#lineGlow)" />
+          <path d={pathB} fill="none" stroke={colorB} strokeWidth="2.5" strokeLinecap="round" filter="url(#lineGlow)" />
+          <rect x={W - 140} y="12" width="128" height="44" rx="8" fill="#0f172a" opacity="0.75" />
+          <text x={W - 76} y="32" fill="#94a3b8" fontSize="10" textAnchor="middle" fontFamily="system-ui">Correlation</text>
+          <text x={W - 76} y="48" fill={stateLabel.color} fontSize="16" fontWeight="700" textAnchor="middle" fontFamily="monospace">r = {correlation.toFixed(3)}</text>
+        </svg>
+      </div>
+
+      <div style={{ marginTop: 20, padding: "16px 20px", borderRadius: 12, background: "#1e293b", width: "100%", maxWidth: W }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14 }}>
+          <span style={{ fontSize: 13, fontWeight: 600, color: "#cbd5e1" }}>Conversation Controls</span>
+          <button onClick={toggleAudio} style={{ padding: "4px 12px", borderRadius: 16, fontSize: 11, fontWeight: 600, background: audioOn ? "#8b5cf622" : "#33415522", border: `1px solid ${audioOn ? "#8b5cf6" : "#475569"}`, color: audioOn ? "#8b5cf6" : "#94a3b8", cursor: "pointer" }}>{audioOn ? "\u{1F50A} Sound On" : "\u{1F507} Sound Off"}</button>
+        </div>
+        {[
+          { label: "Conversation Depth", sublabel: "Small talk \u2192 Vulnerable sharing", value: depth, set: setDepth, color: "#8b5cf6" },
+          { label: "Listening Quality", sublabel: "Distracted \u2192 Fully present", value: listening, set: setListening, color: "#22c55e" },
+          { label: "Repair Attempts", sublabel: "None \u2192 Active repair", value: repair, set: setRepair, color: "#f59e0b" },
+        ].map((s) => (
+          <div key={s.label} style={{ marginBottom: 12 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 4 }}>
+              <span style={{ fontSize: 12, color: "#e2e8f0" }}>{s.label}</span>
+              <span style={{ fontSize: 11, color: "#94a3b8" }}>{(s.value * 100).toFixed(0)}% \u2014 {s.sublabel}</span>
+            </div>
+            <input type="range" min="0" max="1" step="0.01" value={s.value} onChange={(e) => s.set(parseFloat(e.target.value))} style={{ width: "100%", accentColor: s.color }} />
+          </div>
+        ))}
+        <div style={{ marginTop: 8 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 4 }}>
+            <span style={{ fontSize: 12, fontWeight: 600, color: stateLabel.color }}>Entropic Convergence</span>
+            <span style={{ fontSize: 12, fontFamily: "monospace", color: stateLabel.color }}>{(convergence * 100).toFixed(0)}%</span>
+          </div>
+          <div style={{ height: 6, borderRadius: 3, background: "#334155", overflow: "hidden" }}>
+            <div style={{ height: "100%", borderRadius: 3, width: `${convergence * 100}%`, background: "linear-gradient(90deg, #ef4444, #f59e0b, #a78bfa, #22c55e)", transition: "width 0.3s" }} />
+          </div>
+        </div>
+      </div>
+
+      <div style={{ marginTop: 12, padding: "12px 16px", borderRadius: 8, background: "#1e293b", maxWidth: W, width: "100%" }}>
+        <p style={{ fontSize: 11, color: "#64748b", margin: 0, lineHeight: 1.6 }}>
+          <strong style={{ color: "#94a3b8" }}>What you're seeing:</strong> {explanationText}
+          {audioOn && " The audio shifts from dissonance to a perfect fifth as convergence increases."}
+        </p>
+      </div>
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(<EntropyConvergenceDuet />);
+</script>
+</body>
+</html>

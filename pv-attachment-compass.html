@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>P/V Attachment Compass</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { background: #0f172a; font-family: system-ui, -apple-system, sans-serif; }
+  #root { min-height: 100vh; }
+</style>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.9/babel.min.js"></script>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useCallback, useRef, useEffect } = React;
+
+const REGIONS = [
+  { id: "secure", label: "Secure", sublabel: "Low P / High V", color: "#22c55e", bg: "rgba(34,197,94,0.08)", description: "Plenty of room relative to what you're carrying. The system can absorb shocks. You can hold your partner's distress without it destabilizing you.", emoji: "\u{1F33F}", xRange: [0.5, 1], yRange: [0, 0.5] },
+  { id: "anxious", label: "Anxious-Preoccupied", sublabel: "High P / Adequate V", color: "#f59e0b", bg: "rgba(245,158,11,0.08)", description: "Your nervous system is in constant mild alarm. Volume is decent, but pressure is chronically high. Everything feels like a threat because you're already at 80% capacity.", emoji: "\u{1F525}", xRange: [0.5, 1], yRange: [0.5, 1] },
+  { id: "dismissive", label: "Dismissive-Avoidant", sublabel: "Low P apparent / Low V", color: "#3b82f6", bg: "rgba(59,130,246,0.08)", description: "You look cool because you've walled off the container. The moment someone tries depth, you feel flooded and disappear. The V is artificially small.", emoji: "\u{1F9CA}", xRange: [0, 0.5], yRange: [0, 0.5] },
+  { id: "fearful", label: "Fearful-Avoidant", sublabel: "High P / Low V \u2014 Highest P/V", color: "#ef4444", bg: "rgba(239,68,68,0.08)", description: "Enormous pressure, tiny container. You oscillate wildly: oversharing everything, then complete withdrawal. The system never stabilizes.", emoji: "\u{1F32A}\uFE0F", xRange: [0, 0.5], yRange: [0.5, 1] },
+];
+
+function getRegion(nx, ny) {
+  for (const r of REGIONS) {
+    if (nx >= r.xRange[0] && nx < r.xRange[1] && ny >= r.yRange[0] && ny < r.yRange[1]) return r;
+  }
+  return REGIONS[0];
+}
+
+function getPVRatio(nx, ny) {
+  const P = ny;
+  const V = Math.max(nx, 0.05);
+  return P / V;
+}
+
+function getPVInsight(ratio) {
+  if (ratio < 0.5) return "Stable \u2014 room to absorb shocks.";
+  if (ratio < 0.9) return "Functional but close to the edge.";
+  return "Volatile \u2014 system under stress.";
+}
+
+function Trail({ points, color }) {
+  if (points.length < 2) return null;
+  return (
+    <g>
+      {points.map((p, i) => {
+        const opacity = (i / points.length) * 0.6;
+        const nextP = points[i + 1];
+        if (!nextP) return null;
+        return <line key={i} x1={p.x} y1={p.y} x2={nextP.x} y2={nextP.y} stroke={color} strokeWidth="2" strokeLinecap="round" opacity={opacity} />;
+      })}
+    </g>
+  );
+}
+
+function GradientBackground({ width, height }) {
+  return (
+    <>
+      <defs>
+        <radialGradient id="quadGrad" cx="50%" cy="50%" r="70%">
+          <stop offset="0%" stopColor="#22c55e" stopOpacity="0.08" />
+          <stop offset="50%" stopColor="#f59e0b" stopOpacity="0.06" />
+          <stop offset="100%" stopColor="#ef4444" stopOpacity="0.06" />
+        </radialGradient>
+        <linearGradient id="bgGradH" x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0%" stopColor="#3b82f6" stopOpacity="0.05" />
+          <stop offset="100%" stopColor="#22c55e" stopOpacity="0.05" />
+        </linearGradient>
+        <linearGradient id="bgGradV" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="#3b82f6" stopOpacity="0.05" />
+          <stop offset="100%" stopColor="#f59e0b" stopOpacity="0.05" />
+        </linearGradient>
+      </defs>
+      <rect width={width} height={height} fill="url(#quadGrad)" rx="16" />
+      <rect width={width} height={height} fill="url(#bgGradH)" rx="16" />
+      <rect width={width} height={height} fill="url(#bgGradV)" rx="16" />
+    </>
+  );
+}
+
+function AxisLabels({ width, height, pad }) {
+  return (
+    <>
+      <text x={pad + 10} y={height - pad + 28} fill="#94a3b8" fontSize="11" fontFamily="system-ui">{"\u2190"} Volume (V): Low</text>
+      <text x={width - pad - 10} y={height - pad + 28} fill="#94a3b8" fontSize="11" fontFamily="system-ui" textAnchor="end">Volume (V): High {"\u2192"}</text>
+      <text x={pad - 8} y={pad + 14} fill="#94a3b8" fontSize="11" fontFamily="system-ui" textAnchor="end">P: Low</text>
+      <text x={pad - 8} y={height - pad - 4} fill="#94a3b8" fontSize="11" fontFamily="system-ui" textAnchor="end">P: High</text>
+      {REGIONS.map((r) => {
+        const cx = pad + ((r.xRange[0] + r.xRange[1]) / 2) * (width - 2 * pad);
+        const cy = pad + ((r.yRange[0] + r.yRange[1]) / 2) * (height - 2 * pad);
+        return (
+          <g key={r.id}>
+            <text x={cx} y={cy - 8} fill={r.color} fontSize="13" fontWeight="600" textAnchor="middle" fontFamily="system-ui" opacity="0.6">{r.emoji} {r.label}</text>
+            <text x={cx} y={cy + 10} fill={r.color} fontSize="10" textAnchor="middle" fontFamily="system-ui" opacity="0.4">{r.sublabel}</text>
+          </g>
+        );
+      })}
+    </>
+  );
+}
+
+function PVAttachmentCompass() {
+  const svgRef = useRef(null);
+  const [pos, setPos] = useState({ x: 0.5, y: 0.5 });
+  const [dragging, setDragging] = useState(false);
+  const [trail, setTrail] = useState([]);
+  const [hasEverDragged, setHasEverDragged] = useState(false);
+  const [descriptionFade, setDescriptionFade] = useState(1);
+
+  const width = 520, height = 520, pad = 50;
+  const innerW = width - 2 * pad, innerH = height - 2 * pad;
+  const pixelX = pad + pos.x * innerW, pixelY = pad + pos.y * innerH;
+  const region = getRegion(pos.x, pos.y);
+  const pvRatio = getPVRatio(pos.x, pos.y);
+
+  const toNorm = useCallback((clientX, clientY) => {
+    if (!svgRef.current) return { x: 0.5, y: 0.5 };
+    const rect = svgRef.current.getBoundingClientRect();
+    const scaleX = width / rect.width, scaleY = height / rect.height;
+    const rawX = (clientX - rect.left) * scaleX, rawY = (clientY - rect.top) * scaleY;
+    return { x: Math.max(0, Math.min(1, (rawX - pad) / innerW)), y: Math.max(0, Math.min(1, (rawY - pad) / innerH)) };
+  }, [innerW, innerH]);
+
+  const handleMove = useCallback((clientX, clientY) => {
+    const n = toNorm(clientX, clientY);
+    setPos(n);
+    setTrail((prev) => {
+      const px = pad + n.x * innerW, py = pad + n.y * innerH;
+      const next = [...prev, { x: px, y: py }];
+      return next.length > 80 ? next.slice(-80) : next;
+    });
+  }, [toNorm, innerW, innerH]);
+
+  const onPointerDown = (e) => { e.preventDefault(); setDragging(true); setHasEverDragged(true); setTrail([]); handleMove(e.clientX, e.clientY); };
+  const onPointerMove = (e) => { if (!dragging) return; e.preventDefault(); handleMove(e.clientX, e.clientY); };
+  const onPointerUp = () => setDragging(false);
+  const handleReset = () => { setPos({ x: 0.5, y: 0.5 }); setTrail([]); setHasEverDragged(false); };
+
+  useEffect(() => { const h = () => setDragging(false); window.addEventListener("pointerup", h); return () => window.removeEventListener("pointerup", h); }, []);
+  useEffect(() => { setDescriptionFade(0); const t = setTimeout(() => setDescriptionFade(1), 50); return () => clearTimeout(t); }, [region.id]);
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", alignItems: "center", fontFamily: "system-ui, -apple-system, sans-serif", background: "#0f172a", minHeight: "100vh", padding: "24px 16px", color: "#e2e8f0" }}>
+      <h1 style={{ fontSize: "22px", fontWeight: 700, margin: "0 0 4px", letterSpacing: "-0.5px" }}>P/V Attachment Compass</h1>
+      <p style={{ fontSize: "13px", color: "#94a3b8", margin: "0 0 20px", textAlign: "center", maxWidth: 400 }}>Drag the particle to explore your emotional pressure vs. psychological volume</p>
+      <svg ref={svgRef} viewBox={`0 0 ${width} ${height}`} style={{ width: "100%", maxWidth: 520, touchAction: "none", cursor: dragging ? "grabbing" : "grab", borderRadius: 16, background: "#1e293b" }} onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp}>
+        <GradientBackground width={width} height={height} />
+        <rect x={pad} y={pad} width={innerW} height={innerH} fill="none" stroke="#334155" strokeWidth="1" rx="8" />
+        <line x1={pad + innerW / 2} y1={pad} x2={pad + innerW / 2} y2={pad + innerH} stroke="#334155" strokeWidth="1" strokeDasharray="4,4" />
+        <line x1={pad} y1={pad + innerH / 2} x2={pad + innerW} y2={pad + innerH / 2} stroke="#334155" strokeWidth="1" strokeDasharray="4,4" />
+        <AxisLabels width={width} height={height} pad={pad} />
+        <Trail points={trail} color={region.color} />
+        <circle cx={pixelX} cy={pixelY} r="24" fill={region.color} opacity="0.12"><animate attributeName="r" values="24;30;24" dur="2s" repeatCount="indefinite" /></circle>
+        <circle cx={pixelX} cy={pixelY} r="14" fill={region.color} opacity={dragging ? "1" : "0.5"} stroke={region.color} strokeWidth="2" />
+        <circle cx={pixelX} cy={pixelY} r="6" fill="#fff" />
+        {!hasEverDragged && (
+          <g>
+            <circle cx={pixelX} cy={pixelY - 50} r="20" fill="none" stroke="#94a3b8" strokeWidth="1.5" opacity="0.4"><animate attributeName="opacity" values="0.6;0.2;0.6" dur="2s" repeatCount="indefinite" /><animate attributeName="r" values="20;28;20" dur="2s" repeatCount="indefinite" /></circle>
+            <text x={pixelX} y={pixelY - 42} fill="#94a3b8" fontSize="11" fontWeight="600" textAnchor="middle" fontFamily="system-ui" opacity="0.7">Drag me</text>
+          </g>
+        )}
+        <rect x={width - pad - 100} y={pad + 6} width="94" height="32" rx="6" fill="#0f172a" opacity="0.8" />
+        <text x={width - pad - 53} y={pad + 27} fill={region.color} fontSize="13" fontWeight="700" textAnchor="middle" fontFamily="monospace">P/V = {pvRatio.toFixed(2)}</text>
+      </svg>
+      <button onClick={handleReset} style={{ marginTop: 16, padding: "8px 16px", borderRadius: 8, background: "#334155", border: "1px solid #475569", color: "#cbd5e1", fontSize: 12, fontWeight: 600, fontFamily: "system-ui", cursor: "pointer" }}>Reset</button>
+      <div style={{ marginTop: 20, padding: "20px 24px", borderRadius: 12, background: region.bg, border: `1px solid ${region.color}33`, maxWidth: 480, width: "100%", transition: "all 0.4s" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 8 }}>
+          <span style={{ fontSize: 24 }}>{region.emoji}</span>
+          <div>
+            <div style={{ fontSize: 16, fontWeight: 700, color: region.color }}>{region.label}</div>
+            <div style={{ fontSize: 12, color: "#94a3b8" }}>{region.sublabel}</div>
+          </div>
+          <div style={{ marginLeft: "auto", background: region.color + "22", color: region.color, padding: "4px 10px", borderRadius: 20, fontSize: 12, fontWeight: 600, fontFamily: "monospace" }}>P/V = {pvRatio.toFixed(2)}</div>
+        </div>
+        <p style={{ fontSize: 14, lineHeight: 1.6, color: "#cbd5e1", margin: 0, opacity: descriptionFade, transition: "opacity 0.3s ease" }}>{region.description}</p>
+      </div>
+      <div style={{ marginTop: 12, padding: "12px 16px", borderRadius: 8, background: "#1e293b", maxWidth: 480, width: "100%" }}>
+        <p style={{ fontSize: 13, color: region.color, margin: 0, lineHeight: 1.5, fontWeight: 500 }}>{getPVInsight(pvRatio)}</p>
+      </div>
+      <div style={{ marginTop: 12, padding: "12px 16px", borderRadius: 8, background: "#1e293b", maxWidth: 480, width: "100%" }}>
+        <p style={{ fontSize: 12, color: "#64748b", margin: 0, lineHeight: 1.5 }}><strong style={{ color: "#94a3b8" }}>Reading the ratio:</strong> P/V below 0.5 = stable system. P/V 0.5-0.9 = functional but tested. P/V above 0.9 = approaching instability.</p>
+      </div>
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(<PVAttachmentCompass />);
+</script>
+</body>
+</html>
